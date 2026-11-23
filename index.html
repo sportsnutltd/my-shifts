@@ -139,6 +139,21 @@
     font-size: 30px; font-weight: 700; line-height: 56px; margin: 0 auto 10px; }
   .done h3 { margin: 0 0 6px; }
   .done ul { text-align: left; margin: 12px 0 0; padding-left: 20px; font-size: 15px; }
+
+  /* emergency info */
+  .tool.em { flex-basis: 100%; background: #FDECEC; color: #8B1E1E; border: 2px solid #C62828; }
+  .call999 { background: #C62828; color: #fff; border-radius: 10px; padding: 10px 12px; font-weight: 700; margin: 8px 0 12px; }
+  .call999 a { color: #fff; }
+  .esec { margin: 14px 0 6px; font-weight: 700; background: var(--lavender); border-radius: 8px; padding: 6px 10px; }
+  .ecard { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-size: 15px; }
+  .ecard .who { font-weight: 700; font-size: 16px; }
+  .ecard .sub { color: var(--muted); font-size: 13px; }
+  .ecard .ice { margin-top: 6px; }
+  .ecard .ice a { color: var(--navy); font-weight: 700; }
+  .ecard .health { background: #FFF8E1; border-radius: 8px; padding: 7px 10px; margin-top: 7px; }
+  .ecard .warn { color: #8B1E1E; font-weight: 700; margin-top: 6px; }
+  .ecard .tiny { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  #eSearch { margin: 4px 0 8px; }
 </style>
 </head>
 <body>
@@ -168,6 +183,7 @@
       <button class="tool" id="btnCover"><span>&#129309;</span>Cover shifts<i class="count hidden" id="nCover"></i></button>
       <button class="tool" id="btnCal"><span>&#128241;</span>Calendar</button>
       <button class="tool hidden" id="btnTg"><span>&#128276;</span>Phone alerts</button>
+      <button class="tool em hidden" id="btnEm"><span>&#9877;&#65039;</span>Emergency info<small id="emWhen" style="display:block;font-weight:400;font-size:12px"></small></button>
     </div>
     <div class="updated"><span id="upd"></span> &middot; <button id="btnRefresh">Refresh</button></div>
     <div id="offers"></div>
@@ -304,9 +320,24 @@
   </div>
 </div>
 
+<div class="modal-bg" id="eBg">
+  <div class="modal">
+    <h3>&#9877;&#65039; Emergency info</h3>
+    <div class="call999">In an emergency: ring 999 first, then call <span id="eCall">Mark or David</span>.</div>
+    <div id="ePin">
+      <p class="muted" style="margin-top:0">This is confidential. Please type your PIN again to open it. Every time it's opened is recorded.</p>
+      <input type="password" id="ePinBox" inputmode="numeric" autocomplete="off" placeholder="Your PIN">
+      <div class="err" id="eErr"></div>
+      <div class="row"><button class="btn light" id="eCancel">Cancel</button><button class="btn" id="eOpen">Open</button></div>
+    </div>
+    <div id="eBody" class="hidden"></div>
+    <button class="btn light hidden" id="eClose">Close</button>
+  </div>
+</div>
+
 <script>
 /* ===================== SETTINGS ===================== */
-const PAGE_VERSION = '2026-11-02-1';   // changes with every new copy of this page
+const PAGE_VERSION = '2026-11-23-1';   // changes with every new copy of this page
 const API_URL = 'https://script.google.com/macros/s/AKfycbxlG4vKA8j7JJRbrVk6RPmbUzEcgBBcbo_z2o9wsylxnWp1_oRic8Dx4-E4rdfQh32DyA/exec';
 /* ==================================================== */
 
@@ -364,6 +395,10 @@ async function login(name, pin, silent, keepView) {
     S.leave = j.leave || []; S.offers = j.offers || []; S.terms = j.termDates || [];
     S.calKey = j.calKey || ''; S.leaveDays = j.leaveDaysAhead || 92; S.tg = j.tg || {};
     $('btnTg').classList.toggle('hidden', !(S.tg.enabled && S.tg.bot));
+    S.em = j.emergency || {};
+    $('btnEm').classList.toggle('hidden', !S.em.show);
+    $('emWhen').textContent = S.em.show ? (S.em.full ? 'All staff \u00b7 24/7' : (S.em.venues || []).join(' & ') + ' \u00b7 until ' + S.em.until) : '';
+    if (!S.em.show) closeEm();
     const keepIdx = keepView ? S.idx : null;
     buildViews(j.payPeriods);
     if (keepIdx !== null && keepIdx < S.views.length) S.idx = keepIdx;
@@ -729,6 +764,83 @@ $('gStop').onclick = async () => {
   finally { $('gStop').disabled = false; }
 };
 
+/* ---------- emergency info (never stored on the device) ---------- */
+let emTimer = null;
+function closeEm() {
+  $('eBg').classList.remove('show');
+  $('eBody').innerHTML = ''; $('ePinBox').value = ''; $('eErr').textContent = '';
+  clearTimeout(emTimer); emTimer = null;
+}
+function telLink(t) {
+  const n = String(t || '').replace(/[^\d+]/g, '');
+  return n.length >= 10 ? `<a href="tel:${esc(n)}">${esc(t)}</a>` : esc(t);
+}
+function emCard(c) {
+  let h = `<div class="ecard" data-n="${esc((c.name + ' ' + c.rota).toLowerCase())}"><div class="who">${esc(c.name)}</div>`;
+  const sub = [c.role, c.times ? 'on ' + c.times : '', c.venue ? '' : c.venues].filter(Boolean).join(' \u00b7 ');
+  if (sub || c.mobile) h += `<div class="sub">${esc(sub)}${c.mobile ? (sub ? ' \u00b7 ' : '') + 'own mobile ' + telLink(c.mobile) : ''}</div>`;
+  if (c.missing) return h + `<div class="warn">${esc(c.missing)}</div></div>`;
+  (c.ice || []).forEach(x => {
+    h += `<div class="ice">&#128222; ${esc(x.name)}${x.rel ? ' (' + esc(x.rel) + ')' : ''} \u2013 ${telLink(x.phone)}${x.other ? ' / ' + telLink(x.other) : ''}</div>`;
+  });
+  if (c.howContact) h += `<div class="tiny">${esc(c.howContact)}</div>`;
+  if (c.noIce) h += `<div class="warn">${esc(c.noIce)}</div>`;
+  if (c.health) {
+    const x = c.health;
+    h += '<div class="health">' + [x.cond ? '<b>' + esc(x.cond) + '</b>' : '', x.todo ? 'What to do: ' + esc(x.todo) : '',
+      x.meds ? 'Medication: ' + esc(x.meds) : '', x.adjust ? 'Duties: ' + esc(x.adjust) : ''].filter(Boolean).join('<br>') +
+      `<div class="tiny">${esc(x.team)}</div></div>`;
+  }
+  if (c.notShared) h += `<div class="warn">${esc(c.notShared)}</div>`;
+  return h + '</div>';
+}
+function showEm(j) {
+  let h = `<p class="muted" style="margin:0">Shown at ${esc(j.at)}. This closes by itself after 10 minutes.</p>`;
+  if (j.full) h += '<input type="text" id="eSearch" placeholder="Search by name">';
+  j.sections.forEach((sec, i) => {
+    h += `<div class="esec">${esc(sec.title)} (${sec.cards.length})</div>`;
+    if (!sec.cards.length) { h += '<p class="muted">Nobody.</p>'; return; }
+    h += `<div class="esecBody" data-collapsed="${sec.collapsed ? 1 : 0}"${sec.collapsed ? ' style="display:none"' : ''}>` + sec.cards.map(emCard).join('') + '</div>';
+    if (sec.collapsed) h += `<button class="btn light" data-open="${i}" style="margin-top:0">Show everyone else</button>`;
+  });
+  if (!j.sections.length) h += '<p class="muted">Nobody is on the rota today.</p>';
+  $('eBody').innerHTML = h;
+  $('eBody').querySelectorAll('[data-open]').forEach(b => b.onclick = () => { b.previousElementSibling.style.display = ''; b.remove(); });
+  const sb = $('eSearch');
+  if (sb) sb.oninput = () => {
+    const q = sb.value.trim().toLowerCase();
+    $('eBody').querySelectorAll('.esecBody').forEach(d => { if (q) d.style.display = ''; });
+    $('eBody').querySelectorAll('[data-open]').forEach(b => { if (q) b.remove(); });
+    $('eBody').querySelectorAll('.ecard').forEach(c => c.classList.toggle('hidden', !!q && c.dataset.n.indexOf(q) < 0));
+  };
+  $('ePin').classList.add('hidden'); $('eBody').classList.remove('hidden'); $('eClose').classList.remove('hidden');
+  clearTimeout(emTimer); emTimer = setTimeout(closeEm, 10 * 60 * 1000);
+}
+$('btnEm').onclick = () => {
+  closeEm();
+  $('eCall').textContent = 'Mark or David';
+  $('ePin').classList.remove('hidden'); $('eBody').classList.add('hidden'); $('eClose').classList.add('hidden');
+  $('eBg').classList.add('show');
+  setTimeout(() => $('ePinBox').focus(), 50);
+};
+$('eOpen').onclick = async () => {
+  const pin = $('ePinBox').value.trim();
+  if (!pin) { $('eErr').textContent = 'Please type your PIN.'; return; }
+  $('eOpen').disabled = true; $('eErr').textContent = 'Opening\u2026';
+  try {
+    const j = await api({ action: 'emergency', pin });
+    $('ePinBox').value = '';
+    if (!j.ok) { $('eErr').textContent = j.error || 'Something went wrong.'; return; }
+    $('eErr').textContent = '';
+    if (j.call && j.call.length) $('eCall').innerHTML = j.call.map(telLink).join(' or ');
+    showEm(j);
+  } catch (e) { $('eErr').textContent = 'Couldn\'t connect. Check the signal, or call Mark or David.'; }
+  finally { $('eOpen').disabled = false; }
+};
+$('ePinBox').addEventListener('keydown', e => { if (e.key === 'Enter') $('eOpen').click(); });
+$('eCancel').onclick = closeEm;
+$('eClose').onclick = closeEm;
+
 /* ---------- queries ---------- */
 let qShift = null;
 function openQuery(shift) {
@@ -770,8 +882,8 @@ $('btnLogin').onclick = () => {
   login(name, pin, false);
 };
 $('pin').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnLogin').click(); });
-$('btnOut').onclick = () => { store('ms_name', null); store('ms_pin', null); S.shifts = []; $('pin').value = ''; showLogin(); };
-document.querySelectorAll('.modal-bg').forEach(bg => bg.addEventListener('click', e => { if (e.target === bg) bg.classList.remove('show'); }));
+$('btnOut').onclick = () => { closeEm(); store('ms_name', null); store('ms_pin', null); S.shifts = []; $('pin').value = ''; showLogin(); };
+document.querySelectorAll('.modal-bg').forEach(bg => bg.addEventListener('click', e => { if (e.target === bg) { bg.classList.remove('show'); if (bg.id === 'eBg') closeEm(); } }));
 
 /* ---------- keeping the page up to date ---------- */
 function modalOpen() { return !!document.querySelector('.modal-bg.show'); }
